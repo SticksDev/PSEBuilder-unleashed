@@ -32,6 +32,9 @@ param(
     [string[]]$Asset,
     [switch]$ShowWindow,
     [switch]$RequireAdmin,
+    [switch]$EnforceAdmin,
+    [string]$EnforceMessage,
+    [string]$EnforceTitle,
     [ValidateSet('Bypass', 'Unrestricted', 'RemoteSigned', 'AllSigned')]
     [string]$ExecutionPolicy = 'Bypass',
     [ValidateRange(1, 1440)][int]$Timeout = 5,

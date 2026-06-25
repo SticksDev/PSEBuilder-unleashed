@@ -21,6 +21,9 @@ function Invoke-PSEBuild {
         [string[]]$Asset,
         [switch]$ShowWindow,
         [switch]$RequireAdmin,
+        [switch]$EnforceAdmin,
+        [string]$EnforceMessage,
+        [string]$EnforceTitle,
         [ValidateSet('Bypass', 'Unrestricted', 'RemoteSigned', 'AllSigned')]
         [string]$ExecutionPolicy = 'Bypass',
         [ValidateRange(1, 1440)][int]$Timeout = 5,
@@ -80,6 +83,9 @@ function Invoke-PSEBuild {
         Assets          = $assetItems
         ShowWindow      = [bool]$ShowWindow
         RequireAdmin    = [bool]$RequireAdmin
+        EnforceAdmin    = [bool]$EnforceAdmin
+        EnforceMessage  = $EnforceMessage
+        EnforceTitle    = $EnforceTitle
         ExecutionPolicy = $ExecutionPolicy
         TimeoutMinutes  = $Timeout
         Title           = $Name

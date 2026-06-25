@@ -8,6 +8,9 @@ function Build-Executable {
         [object[]]$Assets = @(),
         [bool]$ShowWindow = $false,
         [bool]$RequireAdmin = $false,
+        [bool]$EnforceAdmin = $false,
+        [string]$EnforceMessage = '',
+        [string]$EnforceTitle = '',
         [string]$ExecutionPolicy = 'Bypass',
         [int]$TimeoutMinutes = 5,
         [string]$Title = '',
@@ -112,11 +115,18 @@ var resources = new Dictionary<string, byte[]>();
 
         if ([string]::IsNullOrWhiteSpace($ProductVersion)) { $ProductVersion = '1.0.0.0' }
 
+        # Soft elevation (runtime RunAs) only applies when EnforceAdmin is off. With
+        # EnforceAdmin the embedded manifest forces elevation before the process starts,
+        # so no runtime RunAs is needed (and a declined prompt means it never launches).
+        $useRunAs = $RequireAdmin -and -not $EnforceAdmin
+
         $windowStyle     = if ($ShowWindow) { "Normal" } else { "Hidden" }
         $executionPolicy = if ([string]::IsNullOrWhiteSpace($ExecutionPolicy)) { "Bypass" } else { $ExecutionPolicy }
-        $requireAdminCs    = $RequireAdmin.ToString().ToLower()
-        $showWindowCs      = $ShowWindow.ToString().ToLower()
-        $timeoutMinutes  = $TimeoutMinutes
+        $requireAdminCs   = $useRunAs.ToString().ToLower()
+        $showWindowCs     = $ShowWindow.ToString().ToLower()
+        $timeoutMinutes   = $TimeoutMinutes
+        $enforceMessageCs = Escape-CSharpString $EnforceMessage
+        $enforceTitleCs   = Escape-CSharpString $EnforceTitle
 
         # Unique namespace per build to avoid type conflicts across rebuilds
         $namespace = "PSExecutor_$([Guid]::NewGuid().ToString('N').Substring(0,8))"
@@ -258,10 +268,20 @@ namespace $namespace
                 bool requireAdmin = $requireAdminCs;
                 if (requireAdmin && !IsRunningAsAdmin())
                 {
-                    Console.WriteLine("This application requires administrator privileges.");
-                    Console.WriteLine("Attempting to restart with elevated privileges...");
-                    RestartAsAdmin();
-                    return;
+                    if (RestartAsAdmin())
+                    {
+                        return;  // elevated instance launched; this one steps aside
+                    }
+
+                    // UAC was declined (or elevation failed). If a message was configured,
+                    // show it and stop; otherwise carry on as the normal (non-elevated) user.
+                    string enforceMessage = "$enforceMessageCs";
+                    string enforceTitle = "$enforceTitleCs";
+                    if (enforceMessage.Length > 0)
+                    {
+                        MessageBox.Show(enforceMessage, enforceTitle.Length > 0 ? enforceTitle : "Administrator privileges required");
+                        return;
+                    }
                 }
 
                 $resourcesCode
@@ -447,7 +467,9 @@ namespace $namespace
             }
         }
 
-        static void RestartAsAdmin()
+        // Relaunches this exe elevated. Returns true if the elevated process started,
+        // false if the user declined the UAC prompt (or elevation otherwise failed).
+        static bool RestartAsAdmin()
         {
             try
             {
@@ -458,10 +480,11 @@ namespace $namespace
                     Verb = "runas"
                 };
                 Process.Start(psi);
+                return true;
             }
-            catch (Exception ex)
+            catch
             {
-                Console.WriteLine("Failed to restart with administrator privileges: " + ex.Message);
+                return false;
             }
         }
 
@@ -552,6 +575,7 @@ namespace $namespace
 
         $iconPath = $null
         $tempIcoPath = $null
+        $tempManifest = $null
 
         if (-not [string]::IsNullOrWhiteSpace($IconPath) -and (Test-Path $IconPath)) {
 
@@ -675,6 +699,31 @@ namespace $namespace
             Write-DebugLog "Icon file not found, using default: $IconPath" "WARN"
         }
 
+        # EnforceAdmin: embed a requireAdministrator manifest so Windows elevates the exe
+        # before it starts. This is OS-enforced; a declined UAC prompt blocks launch
+        # entirely (no message / fallback is possible in this mode, unlike RunAs).
+        if ($EnforceAdmin) {
+            $tempManifest = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "PSEBuilder_$([Guid]::NewGuid().ToString('N').Substring(0,8)).manifest")
+            $manifestXml = @'
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+</assembly>
+'@
+            [System.IO.File]::WriteAllText($tempManifest, $manifestXml, (New-Object System.Text.UTF8Encoding($false)))
+            $compilerArgs += "/win32manifest:`"$tempManifest`""
+            Write-DebugLog "EnforceAdmin: embedding requireAdministrator manifest"
+            if (-not [string]::IsNullOrWhiteSpace($EnforceMessage)) {
+                Write-DebugLog "EnforceMessage/EnforceTitle are ignored when EnforceAdmin is set (a declined manifest prompt blocks launch)." "WARN"
+            }
+        }
+
         foreach ($r in $resourceFiles) {
             $compilerArgs += "/resource:`"$($r.Path)`",$($r.LogicalName)"
         }
@@ -714,6 +763,7 @@ namespace $namespace
         # Cleanup temporary files (best effort)
         if (Test-Path $tempCS) { Remove-Item -Path $tempCS -Force -ErrorAction SilentlyContinue }
         if ($tempIcoPath -and (Test-Path $tempIcoPath)) { Remove-Item -Path $tempIcoPath -Force -ErrorAction SilentlyContinue }
+        if ($tempManifest -and (Test-Path $tempManifest)) { Remove-Item -Path $tempManifest -Force -ErrorAction SilentlyContinue }
         if ($tempResourceDir -and (Test-Path $tempResourceDir)) { Remove-Item -Path $tempResourceDir -Recurse -Force -ErrorAction SilentlyContinue }
 
         if ($exitCode -ne 0) {
